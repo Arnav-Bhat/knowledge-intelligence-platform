@@ -4,6 +4,7 @@ from functools import lru_cache
 
 from app.core.config import Settings
 from app.core.config import settings as default_settings
+from app.core.demo import active_demo, demo_provider_call
 from app.core.exceptions import AppException
 from app.services.llm.base import LLMProvider
 from app.services.llm.models import LLMRequest, LLMResponse
@@ -35,7 +36,23 @@ class LLMManager:
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         """Invoke the configured provider and return a normalized response."""
-        return self._provider.generate(request)
+        if active_demo.get() is not None:
+            if (
+                sum(
+                    len(message.content.encode("utf-8")) for message in request.messages
+                )
+                > 48 * 1024
+            ):
+                raise AppException(
+                    "This request exceeds the demo context limit.",
+                    code="demo_context_limit",
+                    status_code=400,
+                )
+            request = request.model_copy(
+                update={"max_output_tokens": min(request.max_output_tokens or 768, 768)}
+            )
+        with demo_provider_call("generation"):
+            return self._provider.generate(request)
 
     @staticmethod
     def _create_provider(settings: Settings) -> LLMProvider:

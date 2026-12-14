@@ -62,6 +62,7 @@ async function handleJson<T>(res: Response): Promise<T> {
       504: "The request timed out. Try a smaller document scope or retry shortly.",
     };
     const detail = typeof payload?.detail === "string" ? payload.detail : undefined;
+    if (payload?.error?.code === "demo_expired") window.dispatchEvent(new Event("kip-demo-expired"));
     throw new ApiError(res.status, payload?.error?.code ?? "request_failed",
       payload?.error?.message || detail || messages[res.status] ||
       `KIP could not complete the request (HTTP ${res.status}). Try again.`);
@@ -107,6 +108,10 @@ async function readConversationStream(response: Response, onPhase?: (phase: stri
 }
 
 export const kipApi = {
+  async launchDemo(): Promise<WorkspaceInfo> {
+    return handleJson(await fetch("/api/v1/workspaces/demo", {method: "POST", cache: "no-store"}));
+  },
+
   async workspaces(signal?: AbortSignal): Promise<WorkspaceInfo[]> {
     return handleJson(await fetch("/api/v1/workspaces/session", { signal, cache: "no-store" }));
   },

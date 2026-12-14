@@ -4,6 +4,7 @@ import type { WorkspaceCredentials, WorkspaceInfo } from "../types/api";
 
 const activeKey = "kip_active_workspace";
 const legacyKey = "kip_workspace_session";
+const demoKey = "kip_last_demo_workspace";
 
 export function useWorkspace() {
   const attempt = useRef(0);
@@ -12,6 +13,7 @@ export function useWorkspace() {
   const [available, setAvailable] = useState<WorkspaceInfo[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [demoReset, setDemoReset] = useState(false);
 
   const restore = useCallback(async () => {
     const current = ++attempt.current;
@@ -36,7 +38,10 @@ export function useWorkspace() {
       if (current !== attempt.current) return;
       setAvailable(workspaces);
       const remembered = localStorage.getItem(activeKey);
-      setActive(workspaces.find((item) => item.workspace_id === remembered));
+      const restored = remembered ? workspaces.find((item) => item.workspace_id === remembered)
+        : workspaces.find((item) => item.demo_expires_at);
+      setActive(restored);
+      setDemoReset(!restored && Boolean(remembered) && remembered === localStorage.getItem(demoKey));
     } catch (reason) {
       if (current === attempt.current) setError(reason instanceof Error ? reason.message : "Could not restore your workspace. Try again.");
     } finally {
@@ -48,6 +53,17 @@ export function useWorkspace() {
     void restore();
     return () => { attempt.current += 1; };
   }, [restore]);
+
+  useEffect(() => {
+    if (!active?.demo_expires_at) return;
+    const recheck = () => {if (!changing.current) void restore();};
+    const timer = window.setTimeout(recheck, Math.max(0, active.demo_expires_at * 1000 - Date.now()) + 250);
+    window.addEventListener("kip-demo-expired", recheck);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("kip-demo-expired", recheck);
+    };
+  }, [active?.demo_expires_at, restore]);
 
   async function activate(request: () => Promise<WorkspaceInfo>) {
     if (changing.current) return false;
@@ -64,6 +80,8 @@ export function useWorkspace() {
         throw new Error("Your browser did not retain the session. Check cookie settings and reconnect.");
       }
       localStorage.setItem(activeKey, next.workspace_id);
+      if (next.demo_expires_at) localStorage.setItem(demoKey, next.workspace_id);
+      setDemoReset(false);
       setActive(next);
       return true;
     } catch (reason) {
@@ -85,6 +103,7 @@ export function useWorkspace() {
       await kipApi.disconnect({ workspaceId: active.workspace_id, workspaceToken: "" });
       if (current !== attempt.current) return false;
       localStorage.removeItem(activeKey);
+      if (active.demo_expires_at) localStorage.removeItem(demoKey);
       setAvailable((prior) => prior.filter((item) => item.workspace_id !== active.workspace_id));
       setActive(undefined);
       return true;
@@ -102,7 +121,8 @@ export function useWorkspace() {
     : Promise.resolve(false);
 
   return {
-    active, available, busy, error, restore, disconnect, rename,
+    active, available, busy, error, demoReset, restore, disconnect, rename,
+    launchDemo: () => activate(kipApi.launchDemo),
     create: (name: string) => activate(() => kipApi.createLocalWorkspace(name)),
     connect: (credentials: WorkspaceCredentials) => activate(() => kipApi.connect(credentials)),
     select: (item: WorkspaceInfo) => activate(async () => item),

@@ -121,6 +121,21 @@ class QdrantVectorStoreProvider(VectorStoreProvider):
     def name(self) -> str:
         return "qdrant"
 
+    def purge_expired_demo_vectors(self, cutoff: int) -> None:
+        self._client.delete(
+            collection_name=self._collection_name,
+            points_selector=qmodels.FilterSelector(
+                filter=qmodels.Filter(
+                    must=[
+                        qmodels.FieldCondition(
+                            key="kip_demo_expires_at", range=qmodels.Range(lte=cutoff)
+                        ),
+                    ]
+                )
+            ),
+            wait=True,
+        )
+
     def upsert(self, records: Sequence[StoredVector], workspace_id: str) -> None:
         if not workspace_id or not workspace_id.strip():
             raise VectorStoreError("workspace_id is required for vector upsert.")

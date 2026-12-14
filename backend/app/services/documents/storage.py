@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import logging
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -61,6 +62,15 @@ class LocalDocumentStorage:
     def disk_usage(self) -> tuple[int, int]:
         usage = shutil.disk_usage(_io_path(self._base_dir))
         return usage.total, usage.free
+
+    def purge_demo_workspace(self, workspace_id: str) -> None:
+        if not re.fullmatch(r"demo_[0-9a-f]{24}", workspace_id):
+            raise ValueError("A demo workspace is required.")
+        path = self._base_dir / workspace_id
+        if path.is_symlink() or path.resolve().parent != self._base_dir:
+            raise ValueError("Invalid demo storage path.")
+        if path.is_dir():
+            shutil.rmtree(_io_path(path))
 
     def require_space(self, write_bytes: int, reserved_free_bytes: int) -> None:
         if self.disk_usage()[1] - write_bytes < reserved_free_bytes:

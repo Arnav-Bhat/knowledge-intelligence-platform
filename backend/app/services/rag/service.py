@@ -9,6 +9,7 @@ from fastapi import Depends
 
 from app.core.config import Settings, get_capacity_profile
 from app.core.config import settings as default_settings
+from app.core.demo import is_demo_quota_error
 from app.core.exceptions import (
     AppException,
     EmbeddingRateLimitError,
@@ -158,6 +159,8 @@ class RAGService:
         except EmbeddingRateLimitError:
             raise
         except Exception as e:
+            if is_demo_quota_error(e):
+                raise
             raise RAGError(
                 "Document retrieval is temporarily unavailable. Try again shortly."
             ) from e
@@ -344,6 +347,8 @@ class RAGService:
                         llm_response = correction
             generate_ms = (time.perf_counter() - t_gen) * 1000
         except Exception as exc:
+            if is_demo_quota_error(exc):
+                raise
             if isinstance(exc, LLMProviderError) and exc.status_code == 429:
                 raise RAGRateLimitError(
                     exc.message,

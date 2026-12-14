@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from hashlib import sha256
 from typing import Any
 
+from app.core.demo import active_demo
 from app.services.cache.search_cache import SearchCache, get_default_search_cache
 from app.services.documents.metadata_store import get_document_metadata_store
 from app.services.embeddings.models import Embedding
@@ -11,6 +12,7 @@ from app.services.vector_store.manager import VectorStoreManager
 from app.services.vector_store.models import StoredVector, VectorSearchResult
 
 _VECTOR_BATCH_SIZE = 256
+DEMO_VECTOR_EXPIRY = "kip_demo_expires_at"
 
 
 class VectorStoreService:
@@ -35,12 +37,17 @@ class VectorStoreService:
             return
 
         records = []
+        demo = active_demo.get()
         for emb in embeddings:
+            metadata = emb.metadata.copy()
+            metadata.pop(DEMO_VECTOR_EXPIRY, None)
+            if demo is not None and demo.workspace_id == workspace_id:
+                metadata[DEMO_VECTOR_EXPIRY] = demo.expires_at
             records.append(
                 StoredVector(
                     id=emb.source_id,  # Preserve source chunk ID as record ID
                     vector=emb.vector,
-                    metadata=emb.metadata.copy(),
+                    metadata=metadata,
                 )
             )
 
@@ -48,6 +55,9 @@ class VectorStoreService:
             self._manager.provider.upsert(
                 records[start : start + _VECTOR_BATCH_SIZE], workspace_id=workspace_id
             )
+
+    def purge_expired_demo_vectors(self, cutoff: int) -> None:
+        self._manager.provider.purge_expired_demo_vectors(cutoff)
 
     def retrieve(
         self, ids: Sequence[str], workspace_id: str = "default"

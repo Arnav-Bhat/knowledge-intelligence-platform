@@ -38,7 +38,10 @@ export function App() {
   const canCreate = Boolean(caps.data?.local_provisioning_enabled);
   const canRename = Boolean(caps.data?.workspace_rename_enabled);
   const workspaceId = workspace.active?.workspace_id;
-  const queue = useUploadQueue(workspaceId, caps.data);
+  const demo = Boolean(workspace.active?.demo_expires_at);
+  const workspaceCaps = demo && caps.data ? {...caps.data, supported_formats: ["txt", "md", "csv"],
+    max_upload_bytes: Math.min(caps.data.max_upload_bytes, caps.data.demo_max_upload_bytes ?? caps.data.max_upload_bytes)} : caps.data;
+  const queue = useUploadQueue(workspaceId, workspaceCaps);
   const detail = !route.workspace || route.workspace === workspaceId ? route.detail : undefined;
 
   useEffect(() => {
@@ -56,6 +59,15 @@ export function App() {
   function selectDetail(next?: string, replace = false) {
     setRoute(section, next, workspaceId, replace);
   }
+
+  const demoLaunch = !workspace.active && caps.data?.public_demo_enabled && <div className="panel stack">
+    {workspace.demoReset && <p role="status">Your demo expired or was reset. Start fresh with the sample files.</p>}
+    <p>Explore sample documents, ask questions, or analyze ridership data in a temporary workspace. Use public or synthetic files only.</p>
+    <div><button type="button" className="button primary" disabled={workspace.busy} onClick={() => {
+      setRoute("overview");
+      void workspace.launchDemo();
+    }}>Launch Free Demo</button></div>
+  </div>;
 
   const state: BackendState = health.isFetching && health.isError ? "reconnecting" : health.isError ? "unavailable"
     : health.isPending ? "checking" : health.data.status === "healthy" ? "available" : "degraded";
@@ -93,6 +105,7 @@ export function App() {
           <PageTitle title="Settings & System" description="Manage workspace access and see the currently configured services." />
           <div className="settings-grid">
             <div className="stack">
+              {demoLaunch}
               <div className="panel stack"><h2 className="section-title"><BookOpen size={19} /> Workspace access</h2><WorkspaceControls workspace={workspace} canCreate={canCreate} canRename={canRename} /></div>
               {workspaceId && <CapacitySettings workspaceId={workspaceId} onViewQueue={() => navigate("documents")} batches={queue.batches} caps={caps.data} />}
             </div>
@@ -105,9 +118,10 @@ export function App() {
               <div className="panel spread"><div><h2 className="section-title"><Sun size={19} /> Appearance</h2><p className="muted">{dark ? "Dark" : "Light"} theme</p></div><button className="button" onClick={() => setDark(!dark)}>Use {dark ? "light" : "dark"} theme</button></div>
             </div>
           </div>
-        </section> : workspace.active ? <WorkspaceViews key={workspace.active.workspace_id} workspaceId={workspace.active.workspace_id} section={section} dark={dark} caps={caps.data} navigate={navigate} state={state} detail={detail} selectDetail={selectDetail} queue={queue} /> : <section className="welcome stack page-content">
+        </section> : workspace.active ? <WorkspaceViews key={workspace.active.workspace_id} workspaceId={workspace.active.workspace_id} demo={demo} section={section} dark={dark} caps={workspaceCaps} navigate={navigate} state={state} detail={detail} selectDetail={selectDetail} queue={queue} /> : <section className="welcome stack page-content">
           <div className="welcome-intro"><span className="brand-mark"><CircuitBoard size={27} /></span><h1>Welcome to KIP</h1><p className="muted">Open a workspace to retrieve answers, review evidence and analyze documents.</p></div>
           {workspace.busy && <p role="status">Checking workspace access…</p>}
+          {demoLaunch}
           <div className="panel stack"><h2>Workspace access</h2><WorkspaceControls workspace={workspace} canCreate={canCreate} /></div>
         </section>}
         </Suspense>
@@ -121,8 +135,8 @@ export function App() {
   </div>;
 }
 
-function WorkspaceViews({workspaceId, section, dark, caps, navigate, state, detail, selectDetail, queue}: {
-  workspaceId: string; section: Section; dark: boolean; caps?: CapabilitiesResponse; navigate: (section: Section) => void;
+function WorkspaceViews({workspaceId, demo, section, dark, caps, navigate, state, detail, selectDetail, queue}: {
+  workspaceId: string; demo: boolean; section: Section; dark: boolean; caps?: CapabilitiesResponse; navigate: (section: Section) => void;
   state: BackendState; detail?: string; selectDetail: (value?: string, replace?: boolean) => void; queue: UploadQueue;
 }) {
   const credentials: WorkspaceCredentials = {workspaceId, workspaceToken: ""};
@@ -137,12 +151,13 @@ function WorkspaceViews({workspaceId, section, dark, caps, navigate, state, deta
   const docs = documents.data ?? [];
   const ready = docs.filter((doc) => doc.semantic_ready ?? (!doc.status || ["indexed", "active", "ready"].includes(doc.status)));
   return <div className={`page-content page-${section}`}>
+    {demo && <p className="notice">Free Demo · Temporary workspace. Sample files may take a moment to index.</p>}
     {section !== "documents" && documents.isPending && <p role="status" className="muted">Loading workspace documents…</p>}
     {section !== "documents" && documents.isError && <div className="actions"><ErrorMessage>{documents.error.message}</ErrorMessage><button className="button" onClick={() => void documents.refetch()}>Retry</button></div>}
     {section === "chat" && <KnowledgeChat docs={ready} inventory={docs} inventoryReady={documents.isSuccess} credentials={credentials} conversationId={detail} selectConversation={selectDetail} />}
     {section === "agents" && <AgentStudio docs={ready} credentials={credentials} dark={dark} reportId={detail} selectReport={selectDetail} />}
     {section === "analytics" && <DataIntelligence docs={docs} credentials={credentials} dark={dark} />}
-    {section === "documents" && <DocumentLibrary credentials={credentials} caps={caps} preview={detail} setPreview={selectDetail} queue={queue} />}
+    {section === "documents" && <DocumentLibrary credentials={credentials} demo={demo} caps={caps} preview={detail} setPreview={selectDetail} queue={queue} />}
     {section === "overview" && <Overview docs={documents.data} credentials={credentials} caps={caps} navigate={navigate} state={state} />}
   </div>;
 }

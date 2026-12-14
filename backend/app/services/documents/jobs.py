@@ -15,12 +15,25 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
-from app.core.config import Settings, get_capacity_profile, get_settings
+from app.core.config import (
+    CapacityProfile,
+    Settings,
+    get_capacity_profile,
+    get_settings,
+)
+from app.core.demo import (
+    DEMO_CLEANUP_GRACE,
+    DEMO_FORMATS,
+    DemoSession,
+    active_demo,
+    guest_capacity,
+)
 from app.core.exceptions import (
     AppException,
     DocumentValidationError,
     EmbeddingRateLimitError,
 )
+from app.core.workspace_registry import get_workspace_registry
 from app.services.analytics.cache import dataset_cache
 from app.services.analytics.engine import StructuredDataEngine
 from app.services.chunking.models import Chunk
@@ -89,6 +102,7 @@ class IngestionJobs:
         self._wake = Event()
         self._stop = Event()
         self._thread: Thread | None = None
+        self._next_demo_cleanup = 0.0
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -108,6 +122,12 @@ class IngestionJobs:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
+                if (
+                    self._settings.public_demo_origin
+                    and self._clock() >= self._next_demo_cleanup
+                ):
+                    self._next_demo_cleanup = self._clock() + 60
+                    self._cleanup_demos()
                 if self.process_next():
                     continue
             except Exception:
@@ -116,6 +136,70 @@ class IngestionJobs:
                 )
             self._wake.wait(2)
             self._wake.clear()
+
+    def _cleanup_demos(self) -> None:
+        cutoff = int(self._clock()) - DEMO_CLEANUP_GRACE
+        registry = get_workspace_registry()
+        with registry.conversation_connection() as db:
+            db.execute(
+                "DELETE FROM demo_limits WHERE expires_at <= ?", (int(self._clock()),)
+            )
+            expired = db.execute(
+                "SELECT workspace_id FROM demo_workspaces WHERE expires_at <= ?",
+                (cutoff,),
+            ).fetchall()
+        for row in expired:
+            workspace = row["workspace_id"]
+            self._storage.purge_demo_workspace(workspace)
+            with registry.conversation_connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "DELETE FROM ingestion_embedding_steps WHERE file_id IN "
+                    "(SELECT id FROM ingestion_files WHERE workspace_id=?)",
+                    (workspace,),
+                )
+                tables = {
+                    item[0]
+                    for item in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+                for table in (
+                    "ingestion_files",
+                    "ingestion_batches",
+                    "document_passages",
+                    "document_outlines",
+                    "staged_document_indexes",
+                    "document_versions",
+                    "documents",
+                    "workspace_history",
+                    "conversations",
+                    "browser_grants",
+                    "recovery_tokens",
+                    "workspaces",
+                ):
+                    if table in tables:
+                        db.execute(
+                            f"DELETE FROM {table} WHERE workspace_id=?", (workspace,)
+                        )  # noqa: S608 - fixed table names
+        # The remote vector index can outlive a Render Free filesystem reset.
+        self._indexer().purge_expired_demo_vectors(cutoff)
+
+    def _demo_session(self, workspace: str) -> DemoSession | None:
+        if not workspace.startswith("demo_"):
+            return None
+        registry = get_workspace_registry()
+        expiry = registry.demo_expiry(workspace)
+        return (
+            DemoSession(workspace, expiry, registry, self._settings)
+            if expiry is not None
+            else None
+        )
+
+    def _workspace_capacity(self, demo: DemoSession | None) -> CapacityProfile:
+        return (
+            guest_capacity(self._capacity, self._settings) if demo else self._capacity
+        )
 
     def submit(
         self,
@@ -126,14 +210,33 @@ class IngestionJobs:
         ocr_language: str = "eng",
         include_notes: bool = True,
     ) -> dict:
+        demo = self._demo_session(workspace)
+        capacity = self._workspace_capacity(demo)
+        if demo:
+            if (
+                demo.expires_at <= self._clock()
+                or not self._settings.public_demo_enabled
+            ):
+                raise AppException(
+                    "Launch a fresh demo to upload files.",
+                    code="demo_expired",
+                    status_code=401,
+                )
+            if ocr or any(
+                (upload.filename or "").lower().rsplit(".", 1)[-1] not in DEMO_FORMATS
+                for upload in uploads
+            ):
+                raise DocumentValidationError(
+                    "Demo uploads support TXT, MD and CSV files."
+                )
         if not re.fullmatch(
             r"[a-z]{3}(?:_[a-zA-Z]{2,4})?(?:\+[a-z]{3}(?:_[a-zA-Z]{2,4})?){0,3}",
             ocr_language,
         ):
             raise DocumentValidationError("Use valid installed OCR language codes.")
-        if not 0 < len(uploads) <= self._capacity.max_batch_files:
+        if not 0 < len(uploads) <= capacity.max_batch_files:
             raise DocumentValidationError(
-                f"Select up to {self._capacity.max_batch_files} files per batch."
+                f"Select up to {capacity.max_batch_files} files per batch."
             )
         if not self._intake.acquire(blocking=False):
             raise AppException(
@@ -142,7 +245,7 @@ class IngestionJobs:
                 code="uploads_busy",
             )
         retained = []
-        remaining = self._capacity.max_temporary_bytes
+        remaining = capacity.max_temporary_bytes
         try:
             for upload in uploads:
                 name = normalize_filename(upload.filename)
@@ -152,8 +255,8 @@ class IngestionJobs:
                     name,
                     upload.stream,
                     version=f"job{file_id}",
-                    max_bytes=min(self._capacity.max_upload_bytes, remaining),
-                    free_disk_bytes=self._capacity.minimum_free_disk_bytes,
+                    max_bytes=min(capacity.max_upload_bytes, remaining),
+                    free_disk_bytes=capacity.minimum_free_disk_bytes,
                 )
                 remaining -= size
                 retained.append(
@@ -170,7 +273,7 @@ class IngestionJobs:
                 workspace,
                 retained,
                 ocr,
-                self._capacity,
+                capacity,
                 self._clock(),
                 ocr_language=ocr_language,
                 include_notes=include_notes,
@@ -247,12 +350,13 @@ class IngestionJobs:
 
     def capacity(self, workspace: str) -> dict:
         total, free = self._storage.disk_usage()
+        capacity = self._workspace_capacity(self._demo_session(workspace))
         return {
-            **self._registry.capacity(workspace, self._capacity),
+            **self._registry.capacity(workspace, capacity),
             "disk": {
                 "total_bytes": total,
                 "free_bytes": free,
-                "reserved_free_bytes": self._capacity.minimum_free_disk_bytes,
+                "reserved_free_bytes": capacity.minimum_free_disk_bytes,
             },
         }
 
@@ -287,13 +391,21 @@ class IngestionJobs:
                 except Exception:
                     logger.warning("Could not renew an ingestion lease.")
 
+        demo = self._demo_session(job["workspace_id"])
+        scope = active_demo.set(demo)
         lease = Thread(target=heartbeat, name="kip-ingestion-lease", daemon=True)
         lease.start()
         try:
-            self._process(job, owner)
+            if demo and (
+                demo.expires_at <= now or not self._settings.public_demo_enabled
+            ):
+                self._registry.update(job["id"], owner, now, state="cancelled")
+            else:
+                self._process(job, owner)
         except LeaseReleased:
             pass
         finally:
+            active_demo.reset(scope)
             stop_heartbeat.set()
             lease.join()
             self._registry.release(job["id"], owner)
@@ -304,6 +416,7 @@ class IngestionJobs:
 
     def _process(self, job: dict, owner: str) -> None:
         file_id = job["id"]
+        capacity = self._workspace_capacity(active_demo.get())
         workspace = job["workspace_id"]
 
         def update(**fields):
@@ -346,7 +459,7 @@ class IngestionJobs:
                     )
                 extracted = document.model_dump_json()
                 size = len(extracted.encode("utf-8"))
-                if size > self._capacity.max_extracted_bytes:
+                if size > capacity.max_extracted_bytes:
                     raise DocumentValidationError(
                         "Extraction exceeds the processing storage limit."
                     )
@@ -372,7 +485,7 @@ class IngestionJobs:
                     analytics_ready,
                     document.media_type,
                     self._clock(),
-                    self._capacity,
+                    capacity,
                 )
 
             blocked_for = self._registry.quota_until(provider)
@@ -407,6 +520,15 @@ class IngestionJobs:
         except AppException as exc:
             now = self._clock()
             attempts = job["attempts"] + 1
+            if exc.code in {"demo_expired", "demo_limit_reached"}:
+                update(
+                    state="cancelled"
+                    if exc.code == "demo_expired"
+                    else "failed_permanently",
+                    error_code=exc.code,
+                    message=exc.message,
+                )
+                return
             if isinstance(exc, EmbeddingRateLimitError) or exc.code in (
                 "provider_rate_limited",
                 "provider_daily_quota",
@@ -470,11 +592,13 @@ class IngestionJobs:
             )
 
     def _embed_saved(self, job: dict, owner: str, provider: str, document: Document):
+        capacity = self._workspace_capacity(active_demo.get())
+
         def from_checkpoints(
             chunks: list[Chunk], embed: Callable[[list[Chunk]], list[Embedding]]
         ) -> list[Embedding]:
             self._registry.reserve_chunks(
-                job, owner, len(chunks), self._clock(), self._capacity
+                job, owner, len(chunks), self._clock(), capacity
             )
             key = (
                 f"{provider}:{self._settings.embedding_dimensions}:"
@@ -492,7 +616,7 @@ class IngestionJobs:
                 if found:
                     embeddings.extend(_EMBEDDINGS.validate_json(found))
                     continue
-                self._storage.require_space(0, self._capacity.minimum_free_disk_bytes)
+                self._storage.require_space(0, capacity.minimum_free_disk_bytes)
                 result = embed(batch)
                 if len(result) != len(batch):
                     raise AppException(
@@ -506,7 +630,7 @@ class IngestionJobs:
                     start + len(result),
                     payload,
                     self._clock(),
-                    self._capacity,
+                    capacity,
                 )
                 embeddings.extend(result)
             return embeddings

@@ -97,7 +97,7 @@ export function WorkspaceMenu({workspace, placement, canCreate, canRename, onSet
         <button type="button" role="menuitem" tabIndex={-1} disabled={busy} onClick={() => openForm("connect")}><LogIn size={16} /><span>Connect workspace</span></button>
         {active && canRename && <button type="button" role="menuitem" tabIndex={-1} disabled={busy} onClick={() => openForm("rename")}><Pencil size={16} /><span>Rename workspace</span></button>}
         <button type="button" role="menuitem" tabIndex={-1} disabled={busy} onClick={() => recoveryInput.current?.click()}><Upload size={16} /><span>Import recovery JSON</span></button>
-        {active && <button type="button" role="menuitem" tabIndex={-1} disabled={busy} onClick={() => void recovery.exportRecovery()}><Download size={16} /><span>Export recovery JSON</span></button>}
+        {active && !active.demo_expires_at && <button type="button" role="menuitem" tabIndex={-1} disabled={busy} onClick={() => void recovery.exportRecovery()}><Download size={16} /><span>Export recovery JSON</span></button>}
       </div>
       <div className="workspace-menu-group" role="group" aria-label="Manage session">
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => {closeMenu(); onSettings();}}><Settings size={16} /><span>Workspace settings</span></button>

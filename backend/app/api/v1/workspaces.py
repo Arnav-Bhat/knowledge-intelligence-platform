@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from ipaddress import ip_address
+from threading import Lock
+from time import time
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -11,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings, get_settings
+from app.core.demo import demo_ip, demo_limit, reserve_demo
 from app.core.exceptions import AppException
 from app.core.workspace import extract_bearer_token, get_workspace_id, require_admin_key
 from app.core.workspace_registry import (
@@ -19,10 +23,35 @@ from app.core.workspace_registry import (
     WorkspaceRegistry,
     get_workspace_registry,
 )
+from app.services.documents.jobs import BatchUpload, IngestionJobs, get_ingestion_jobs
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _LOCAL_DEV_PORTS = {8000, 5173}
+_demo_launch = Lock()
+_DEMO_FILES = (
+    (
+        "harbor-pilot.txt",
+        "text/plain",
+        "Harbor Transit Lab ran a fictional electric shuttle pilot. The Harbor "
+        "route carried 160 passengers in June, compared with 120 in April. The "
+        "main constraint was a single depot charger. The team recommended "
+        "staggering departures until a second charger was installed.",
+    ),
+    (
+        "hill-route-review.txt",
+        "text/plain",
+        "Hill Transit Lab reviewed a fictional shuttle route. Hill picked up "
+        "140 passengers in June, compared with 100 in April. The route had two "
+        "chargers. Its main constraint was a steep intersection, so the team "
+        "recommended a revised stopping location.",
+    ),
+    (
+        "shuttle-ridership.csv",
+        "text/csv",
+        "Month,Route,Passengers\nApril,Harbor,120\nMay,Harbor,145\nJune,Harbor,160\nApril,Hill,100\nMay,Hill,110\nJune,Hill,140\n",
+    ),
+)
 
 
 class WorkspaceProvisionRequest(BaseModel):
@@ -62,6 +91,7 @@ class WorkspaceItem(BaseModel):
     created_at: str
     revoked_at: str | None = None
     is_active: bool
+    demo_expires_at: int | None = None
 
 
 class WorkspaceRenameRequest(BaseModel):
@@ -121,9 +151,78 @@ def _require_workspace_credential(
 @router.get("/session", response_model=list[WorkspaceItem])
 def browser_workspaces(
     request: Request,
+    response: Response,
     registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ):
-    return registry.browser_workspaces(request.cookies.get(BROWSER_COOKIE))
+    response.headers["Cache-Control"] = "no-store"
+    workspaces = registry.browser_workspaces(request.cookies.get(BROWSER_COOKIE))
+    return [
+        ws
+        for ws in workspaces
+        if settings.public_demo_enabled or ws["demo_expires_at"] is None
+    ]
+
+
+@router.post("/demo", response_model=WorkspaceItem)
+def launch_demo(
+    request: Request,
+    response: Response,
+    settings: Annotated[Settings, Depends(get_settings)],
+    registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
+    jobs: Annotated[IngestionJobs, Depends(get_ingestion_jobs)],
+) -> WorkspaceItem:
+    if not settings.public_demo_enabled:
+        raise HTTPException(status_code=404, detail="Public demo is unavailable.")
+    if request.headers.get("origin") != settings.public_demo_origin:
+        raise HTTPException(
+            status_code=403, detail="Launch the demo from the KIP website."
+        )
+    ip = demo_ip(request, settings)
+    reserve_demo(
+        registry, [("launch-requests", 60, 48, 1), (f"launch-request:{ip}", 60, 12, 1)]
+    )
+    response.headers["Cache-Control"] = "no-store"
+    if not _demo_launch.acquire(blocking=False):
+        raise demo_limit(2)
+    try:
+        known = registry.browser_workspaces(request.cookies.get(BROWSER_COOKIE))
+        if existing := next((ws for ws in known if ws["demo_expires_at"]), None):
+            return WorkspaceItem(**existing)
+        now = int(time())
+        with registry.conversation_connection() as db:
+            count = db.execute(
+                "SELECT COUNT(*) FROM demo_workspaces WHERE expires_at > ?", (now,)
+            ).fetchone()[0]
+        if count >= settings.demo_max_workspaces:
+            raise demo_limit(60)
+        reserve_demo(
+            registry,
+            [
+                (f"launch:{ip}", 3600, settings.demo_launches_per_ip_hour, 1),
+                ("launch:global", 3600, settings.demo_launches_per_hour, 1),
+            ],
+        )
+        expires_at = now + settings.demo_ttl_minutes * 60
+        workspace, _ = registry.create_workspace(
+            "Free Demo", demo_expires_at=expires_at
+        )
+        workspace_id = workspace["workspace_id"]
+        try:
+            jobs.submit(
+                workspace_id,
+                [
+                    BatchUpload(name, media, BytesIO(data.encode()))
+                    for name, media, data in _DEMO_FILES
+                ],
+            )
+        except Exception:
+            registry.revoke_workspace(workspace_id)
+            raise
+        _grant_browser(request, response, registry, workspace_id, settings)
+        return WorkspaceItem(**workspace, demo_expires_at=expires_at)
+    finally:
+        _demo_launch.release()
 
 
 @router.post("/session", response_model=WorkspaceItem)
@@ -144,7 +243,7 @@ def connect_browser(
             status_code=403,
         )
     _grant_browser(request, response, registry, workspace_id, settings)
-    return workspace
+    return {**workspace, "demo_expires_at": registry.demo_expiry(workspace_id)}
 
 
 @router.delete("/session", status_code=204)
@@ -169,7 +268,7 @@ def rename_workspace(
     current = registry.rename_workspace(workspace_id, payload.name.strip())
     if current is None:
         raise AppException("This workspace is unavailable.", status_code=404)
-    return current
+    return {**current, "demo_expires_at": registry.demo_expiry(workspace_id)}
 
 
 @router.post("/recovery")
@@ -180,6 +279,10 @@ def export_recovery(
     registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, str]:
+    if registry.demo_expiry(workspace_id) is not None:
+        raise HTTPException(
+            status_code=403, detail="Demo access is tied to this browser."
+        )
     if not settings.workspace_auth_enforce:
         _require_workspace_credential(request, registry, workspace_id)
     workspace = registry.get_workspace(workspace_id)

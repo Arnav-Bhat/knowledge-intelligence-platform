@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from typing import Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -80,6 +81,23 @@ class Settings(BaseSettings):
     enable_direct_llm_endpoint: bool = False
     workspace_auth_enforce: bool = True
     allow_local_provisioning: bool = False
+    public_demo_enabled: bool = False
+    public_demo_origin: str = ""
+    public_demo_render_edge: bool = False
+    demo_ttl_minutes: int = Field(default=30, ge=1, le=120)
+    demo_max_workspaces: int = Field(default=8, ge=1, le=24)
+    demo_launches_per_ip_hour: int = Field(default=3, ge=1, le=30)
+    demo_launches_per_hour: int = Field(default=12, ge=1, le=60)
+    demo_requests_per_session_minute: int = Field(default=120, ge=1, le=300)
+    demo_requests_per_ip_minute: int = Field(default=240, ge=1, le=600)
+    demo_max_upload_bytes: int = Field(default=262144, ge=4096, le=1048576)
+    demo_max_workspace_bytes: int = Field(default=1048576, ge=16384, le=4194304)
+    demo_max_documents: int = Field(default=6, ge=3, le=12)
+    demo_max_chunks: int = Field(default=256, ge=16, le=1024)
+    demo_generation_calls_per_day: int = Field(default=80, ge=1, le=1000)
+    demo_embedding_calls_per_day: int = Field(default=160, ge=1, le=1500)
+    demo_embedding_tokens_per_day: int = Field(default=150000, ge=1024, le=1000000)
+    demo_generation_concurrency: int = Field(default=1, ge=1, le=2)
     dev_startup_id: str = ""
     workspace_db_path: str = "./.data/kip_workspaces.db"
     # Stage B Document Persistence Settings
@@ -99,6 +117,34 @@ class Settings(BaseSettings):
             raise ValueError("chunk_overlap must be non-negative")
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError("chunk_overlap must be strictly less than chunk_size")
+        return self
+
+    @model_validator(mode="after")
+    def validate_public_demo(self) -> Self:
+        if not self.public_demo_enabled:
+            return self
+        origin = urlsplit(self.public_demo_origin)
+        loopback = origin.hostname in {"localhost", "127.0.0.1", "::1"}
+        if (
+            not self.workspace_auth_enforce
+            or not origin.hostname
+            or any((origin.path, origin.query, origin.fragment, origin.username))
+            or (
+                origin.scheme != "https"
+                and not (
+                    origin.scheme == "http"
+                    and loopback
+                    and self.deployment_profile != "cloud"
+                )
+            )
+        ):
+            raise ValueError(
+                "The public demo requires workspace auth and a valid origin."
+            )
+        if self.public_demo_render_edge and not origin.hostname.endswith(
+            ".onrender.com"
+        ):
+            raise ValueError("Render demo IP handling requires an onrender.com origin.")
         return self
 
 

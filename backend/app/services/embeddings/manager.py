@@ -14,6 +14,7 @@ from functools import lru_cache
 
 from app.core.config import Settings
 from app.core.config import settings as default_settings
+from app.core.demo import active_demo, demo_provider_call
 from app.core.exceptions import AppException, EmbeddingProviderError
 from app.services.cache.embedding_cache import EmbeddingCache
 from app.services.embeddings.base import EmbeddingProvider
@@ -166,8 +167,9 @@ class EmbeddingManager:
         model = request.model or self._settings.embedding_model
         dimension = self._settings.embedding_dimensions or None
         document = request.purpose == "document"
+        persist = document and active_demo.get() is None
         if document:
-            vectors = self._checkpoints.get(list(unique))
+            vectors = self._checkpoints.get(list(unique)) if persist else {}
         else:
             vectors = {
                 key: value
@@ -201,9 +203,9 @@ class EmbeddingManager:
                 for inp, item in zip(batch, result, strict=True)
             }
             vectors.update(checkpoint)
-            if document:
+            if persist:
                 self._checkpoints.put(checkpoint)
-            else:
+            elif not document:
                 for key, vector in checkpoint.items():
                     self._cache.put(key.hex(), model, dimension, vector)
             calls += 1
@@ -291,11 +293,14 @@ class EmbeddingManager:
     def _provider_batch(
         self, request: EmbeddingRequest, tokens: int
     ) -> list[Embedding]:
-        with self._quota.acquire(
-            tokens,
-            document=request.purpose == "document",
-            model=request.model,
-        ) as usage:
+        with (
+            self._quota.acquire(
+                tokens,
+                document=request.purpose == "document",
+                model=request.model,
+            ) as usage,
+            demo_provider_call("embedding", embedding_tokens=tokens),
+        ):
             embed_with_usage = getattr(type(self._provider), "embed_with_usage", None)
             if embed_with_usage is None:
                 return self._provider.embed(request)

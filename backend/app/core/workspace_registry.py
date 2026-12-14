@@ -96,6 +96,16 @@ class WorkspaceRegistry:
                 );
                 CREATE INDEX IF NOT EXISTS idx_conversations_recent
                     ON conversations (workspace_id, updated_at DESC);
+                CREATE TABLE IF NOT EXISTS demo_workspaces (
+                    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id)
+                        ON DELETE CASCADE,
+                    expires_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS demo_limits (
+                    scope TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                    used INTEGER NOT NULL,
+                    PRIMARY KEY(scope, expires_at)
+                );
             """)
 
     def conversation_connection(self):
@@ -108,11 +118,13 @@ class WorkspaceRegistry:
         with self._lock, self._get_connection() as conn:
             rows = conn.execute(
                 """SELECT w.workspace_id, w.name, w.created_at,
-                          w.revoked_at, w.is_active
+                          w.revoked_at, w.is_active, d.expires_at AS demo_expires_at
                    FROM browser_grants g JOIN workspaces w USING (workspace_id)
+                   LEFT JOIN demo_workspaces d USING (workspace_id)
                    WHERE g.session_hash = ? AND g.expires_at > ? AND w.is_active
+                     AND (d.expires_at IS NULL OR d.expires_at > ?)
                    ORDER BY w.name, w.workspace_id""",
-                (hash_token(session_token), int(time.time())),
+                (hash_token(session_token), int(time.time()), int(time.time())),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -212,6 +224,8 @@ class WorkspaceRegistry:
         self,
         name: str,
         workspace_id: str | None = None,
+        *,
+        demo_expires_at: int | None = None,
     ) -> tuple[dict[str, Any], str]:
         """Provision a new workspace, generate a secret token, and persist hashed token.
 
@@ -229,7 +243,8 @@ class WorkspaceRegistry:
                     "Invalid workspace_id format. Must be 8-128 chars [A-Za-z0-9_-]."
                 )
         else:
-            candidate_id = f"ws_{secrets.token_hex(12)}"
+            prefix = "demo" if demo_expires_at is not None else "ws"
+            candidate_id = f"{prefix}_{secrets.token_hex(12)}"
 
         secret_token = f"kip_sec_{secrets.token_urlsafe(32)}"
         token_digest = hash_token(secret_token)
@@ -251,6 +266,11 @@ class WorkspaceRegistry:
                 """,
                 (candidate_id, clean_name, token_digest, now_iso),
             )
+            if demo_expires_at is not None:
+                conn.execute(
+                    "INSERT INTO demo_workspaces VALUES (?, ?)",
+                    (candidate_id, demo_expires_at),
+                )
 
         metadata = {
             "workspace_id": candidate_id,
@@ -259,6 +279,16 @@ class WorkspaceRegistry:
             "is_active": True,
         }
         return metadata, secret_token
+
+    def demo_expiry(self, workspace_id: str) -> int | None:
+        if not workspace_id.startswith("demo_"):
+            return None
+        with self._get_connection() as db:
+            row = db.execute(
+                "SELECT expires_at FROM demo_workspaces WHERE workspace_id=?",
+                (workspace_id,),
+            ).fetchone()
+        return row["expires_at"] if row else None
 
     def verify_token(self, workspace_id: str, token: str | None) -> bool:
         """Verify that token matches the stored token hash for an active workspace."""

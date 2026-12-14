@@ -27,6 +27,7 @@ from fastapi import Depends
 
 from app.core.config import Settings
 from app.core.config import settings as default_settings
+from app.core.demo import is_demo_quota_error
 from app.core.exceptions import EmbeddingRateLimitError, RetrievalError
 from app.core.workspace import get_workspace_id
 from app.services.cache.search_cache import SearchCache, get_default_search_cache
@@ -89,6 +90,8 @@ class RetrievalService:
         except EmbeddingRateLimitError:
             raise
         except Exception as e:
+            if is_demo_quota_error(e):
+                raise
             raise RetrievalError(
                 "The search query could not be embedded. Try again shortly."
             ) from e

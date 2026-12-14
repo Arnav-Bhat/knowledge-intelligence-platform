@@ -30,6 +30,8 @@ class CapabilitiesResponse(BaseModel):
     embedding_quota: dict[str, int]
     workspace_auth_enforced: bool
     workspace_rename_enabled: bool = True
+    public_demo_enabled: bool = False
+    demo_max_upload_bytes: int | None = None
 
 
 @router.get("/capabilities", response_model=CapabilitiesResponse)
@@ -72,4 +74,8 @@ def get_capabilities(
             "concurrency": settings.embedding_concurrency,
         },
         workspace_auth_enforced=settings.workspace_auth_enforce,
+        public_demo_enabled=settings.public_demo_enabled,
+        demo_max_upload_bytes=settings.demo_max_upload_bytes
+        if settings.public_demo_enabled
+        else None,
     )

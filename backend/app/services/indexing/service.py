@@ -77,6 +77,9 @@ class DocumentIndexingService:
         self._storage = storage or get_document_storage()
         self._vector_store_service.metadata_store = self._metadata_store
 
+    def purge_expired_demo_vectors(self, cutoff: int) -> None:
+        self._vector_store_service.purge_expired_demo_vectors(cutoff)
+
     def document_exists(self, document_id: str, workspace_id: str = "default") -> bool:
         """Return True if vectors for document exist in workspace or metadata store."""
         if not workspace_id or not workspace_id.strip():

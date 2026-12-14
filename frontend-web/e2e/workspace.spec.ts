@@ -21,6 +21,7 @@ async function start() {
   server = spawn(python, ["-m", "tests.browser_fixture"], {
     cwd: root, windowsHide: true, stdio: ["pipe", "inherit", "inherit"],
     env: {...process.env, PYTHONPATH: join(root, "backend"), WORKSPACE_AUTH_ENFORCE: "true", DEPLOYMENT_PROFILE: "local", ALLOW_LOCAL_PROVISIONING: "true", LOG_LEVEL: "WARNING",
+      PUBLIC_DEMO_ENABLED: "true", PUBLIC_DEMO_ORIGIN: base, PUBLIC_DEMO_RENDER_EDGE: "false",
       WORKSPACE_DB_PATH: join(dataDir, "kip.db"), DOCUMENT_STORAGE_DIR: join(dataDir, "sources"), KIP_BROWSER_CHROMA: join(dataDir, "chroma")},
   });
   await expect.poll(async () => {
@@ -512,4 +513,66 @@ test("workspace persistence, evidence and numerical analytics through the produc
   if (process.env.KIP_SCREENSHOT_DIR) {
     writeFileSync(join(process.env.KIP_SCREENSHOT_DIR, "performance.json"), JSON.stringify(timings, null, 2));
   }
+});
+
+test("public demo starts without credentials and restores or replaces the guest session", async ({page, context, browser}) => {
+  await page.goto("/");
+  const launch = page.waitForResponse("**/api/v1/workspaces/demo");
+  await page.getByRole("button", {name: "Launch Free Demo"}).click();
+  const response = await launch;
+  expect(response.ok()).toBe(true);
+  const guest = await response.json();
+  expect(guest.token).toBeUndefined();
+  const headers = {"X-KIP-Workspace-ID": guest.workspace_id};
+  expect((await context.cookies()).find((cookie) => cookie.name === "kip_browser_session")?.httpOnly).toBe(true);
+  await expect(page.getByRole("heading", {name: "Workspace overview"})).toBeVisible();
+  await navigate(page, "Document Library");
+  await expect(page.getByRole("heading", {name: "Document Library", exact: true})).toBeVisible();
+  for (const name of ["harbor-pilot.txt", "hill-route-review.txt", "shuttle-ridership.csv"]) {
+    await expect(page.getByRole("row").filter({hasText: name})).toBeVisible({timeout: 30_000});
+  }
+  const uploadInput = page.locator('main input[type="file"][multiple]');
+  await expect(uploadInput).toBeEnabled();
+  const [upload] = await Promise.all([
+    page.waitForResponse((res) => res.url().endsWith("/ingestion/batches") && res.request().method() === "POST"),
+    uploadInput.setInputFiles({name: "visitor-note.txt", mimeType: "text/plain", buffer: Buffer.from("The fictional route stops beside the library.")}),
+  ]);
+  await waitForIndexedBatch(page, upload);
+  await expect(page.getByRole("row").filter({hasText: "visitor-note.txt"})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", {name: "Free Demo", exact: true})).toBeVisible();
+  await expect(page.getByRole("row").filter({hasText: "visitor-note.txt"})).toBeVisible();
+
+  await navigate(page, "Data Intelligence");
+  await expect(page.getByRole("heading", {name: "Dataset preview"})).toBeVisible();
+  await page.getByRole("button", {name: "Calculate", exact: true}).click();
+  await expect(page.getByRole("heading", {name: "Calculation results"})).toBeVisible();
+  await navigate(page, "Knowledge Chat");
+  await page.locator("details.scope > summary").click();
+  await page.getByLabel("harbor-pilot.txt", {exact: true}).check();
+  await page.getByRole("textbox", {name: "Your question"}).fill("How many passengers did the Harbor route carry in June?");
+  await page.getByRole("button", {name: "Ask KIP"}).click();
+  await expect(page.getByText(/160 passengers/).first()).toBeVisible();
+  await navigate(page, "Agent Studio");
+  await page.getByRole("button", {name: /Summarize documents/}).click();
+  await page.getByRole("textbox", {name: "Workflow task"}).fill("Summarize both fictional shuttle pilot reports.");
+  await page.getByRole("button", {name: "Run workflow"}).click();
+  await expect(page.getByRole("heading", {name: /Workflow report/})).toBeVisible({timeout: 20_000});
+
+  const outside = await browser.newContext();
+  try {
+    expect((await outside.request.get(base + "/api/v1/documents", {headers})).status()).toBe(401);
+  } finally {await outside.close();}
+  await context.clearCookies();
+  await page.reload();
+  await expect(page.getByText("Your demo expired or was reset. Start fresh with the sample files.")).toBeVisible();
+  const restart = page.waitForResponse("**/api/v1/workspaces/demo");
+  await page.getByRole("button", {name: "Launch Free Demo"}).click();
+  const restarted = await restart;
+  expect(restarted.ok()).toBe(true);
+  expect((await restarted.json()).workspace_id).not.toBe(guest.workspace_id);
+  await expect(page.getByRole("heading", {name: "Workspace overview"})).toBeVisible();
+  await navigate(page, "Document Library");
+  await expect(page.getByRole("row").filter({hasText: "shuttle-ridership.csv"})).toBeVisible({timeout: 30_000});
+  await expect(page.getByRole("row").filter({hasText: "visitor-note.txt"})).toHaveCount(0);
 });

@@ -3,16 +3,24 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import BoundedSemaphore
+from time import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_capacity_profile, settings
-from app.core.exceptions import error_payload, register_exception_handlers
+from app.core.demo import DemoSession, active_demo, demo_ip, reserve_demo
+from app.core.exceptions import (
+    AppException,
+    app_exception_handler,
+    error_payload,
+    register_exception_handlers,
+)
 from app.core.logging import setup_logging
-from app.core.workspace_registry import get_workspace_registry
+from app.core.workspace_registry import BROWSER_COOKIE, get_workspace_registry
 from app.middleware.request_logging import RequestLoggingMiddleware
 from app.services.documents.jobs import get_ingestion_jobs
 
@@ -48,6 +56,77 @@ app.add_middleware(RequestLoggingMiddleware)
 register_exception_handlers(app)
 app.include_router(api_v1_router, prefix="/api/v1")
 _upload_slots = BoundedSemaphore(4)
+
+
+def _admit_demo_request(request: Request, workspace: str) -> DemoSession | None:
+    registry = get_workspace_registry()
+    expires = registry.demo_expiry(workspace)
+    if (
+        expires is None
+        or expires <= time()
+        or not any(
+            info["workspace_id"] == workspace
+            for info in registry.browser_workspaces(request.cookies.get(BROWSER_COOKIE))
+        )
+    ):
+        return None
+    reserve_demo(
+        registry,
+        [
+            (f"session:{workspace}", 60, settings.demo_requests_per_session_minute, 1),
+            (
+                f"ip:{demo_ip(request, settings)}",
+                60,
+                settings.demo_requests_per_ip_minute,
+                1,
+            ),
+        ],
+    )
+    path = request.url.path.rstrip("/")
+    if request.method == "POST" and (
+        path == "/api/v1/documents"
+        or path.endswith(("/replace", "/reindex", "/rebuild-derived"))
+    ):
+        raise AppException(
+            "Use Document Library batch uploads in the demo.",
+            code="demo_batch_only",
+            status_code=403,
+        )
+    max_body = (
+        settings.demo_max_upload_bytes * 3 + 65536
+        if path == "/api/v1/ingestion/batches"
+        else 32768
+    )
+    try:
+        size = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        size = -1
+    if request.headers.get("transfer-encoding") or not 0 <= size <= max_body:
+        raise AppException(
+            "This request exceeds the demo size limit.",
+            code="demo_body_limit",
+            status_code=413,
+        )
+    return DemoSession(workspace, expires, registry, settings)
+
+
+@app.middleware("http")
+async def limit_demo_requests(request: Request, call_next):
+    workspace = request.headers.get("x-kip-workspace-id", "").strip()
+    if not settings.public_demo_enabled or not workspace.startswith("demo_"):
+        return await call_next(request)
+    try:
+        demo = await run_in_threadpool(_admit_demo_request, request, workspace)
+    except AppException as exc:
+        return await app_exception_handler(request, exc)
+    token = active_demo.set(demo)
+    try:
+        response = await call_next(request)
+        if demo is not None:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+    finally:
+        active_demo.reset(token)
 
 
 @app.middleware("http")

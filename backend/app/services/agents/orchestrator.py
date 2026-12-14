@@ -8,6 +8,7 @@ import uuid
 from functools import cached_property
 
 from app.core.config import get_capacity_profile
+from app.core.demo import is_demo_quota_error
 from app.core.exceptions import AppException
 from app.services.agents.blocks import HeadingBlock, ParagraphBlock
 from app.services.agents.evidence import (
@@ -414,6 +415,8 @@ class AgentOrchestrator:
                             )
                             break
                         except Exception as repair_exc:
+                            if is_demo_quota_error(repair_exc):
+                                raise
                             provider_failed = True
                             if isinstance(repair_exc, AppException):
                                 upstream_status["planner"] = repair_exc.code
@@ -427,6 +430,8 @@ class AgentOrchestrator:
                         warnings.append("Planner returned malformed action JSON.")
                         break
                 except Exception as exc:
+                    if is_demo_quota_error(exc):
+                        raise
                     provider_failed = True
                     if isinstance(exc, AppException):
                         upstream_status["planner"] = exc.code
@@ -534,6 +539,8 @@ class AgentOrchestrator:
                 observations.append(f"Tool rejected: {exc}")
                 continue
             except Exception as exc:
+                if is_demo_quota_error(exc):
+                    raise
                 warnings.append(f"Tool execution error: {type(exc).__name__}")
                 if isinstance(exc, AppException):
                     upstream_status[action.tool] = exc.code
@@ -769,6 +776,8 @@ class AgentOrchestrator:
                     detail=f"warnings={len(cite_warnings)}",
                 )
             except Exception as exc:
+                if is_demo_quota_error(exc):
+                    raise
                 status = AgentStatus.FAILED
                 stopping_reason = StoppingReason.PROVIDER_FAILURE
                 if isinstance(exc, AppException):

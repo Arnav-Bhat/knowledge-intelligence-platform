@@ -14,6 +14,8 @@ export interface CapabilitiesResponse {
   embedding_model: string;
   embedding_dimensions: number;
   embedding_quota?: Record<string, number>;
+  public_demo_enabled?: boolean;
+  demo_max_upload_bytes?: number | null;
   embedding_usage?: Record<string, number>;
   workspace_auth_enforced: boolean;
   workspace_rename_enabled?: boolean;
@@ -24,7 +26,7 @@ export interface WorkspaceCredentials {
   workspaceToken: string;
 }
 
-export interface WorkspaceInfo { workspace_id: string; name: string }
+export interface WorkspaceInfo { workspace_id: string; name: string; demo_expires_at?: number | null }
 export interface RecoveryFile extends WorkspaceInfo { token: string }
 export interface HistoryEntry<T> { entry_id: string; updated_at: string; payload: T }
 

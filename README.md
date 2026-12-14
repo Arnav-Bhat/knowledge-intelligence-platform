@@ -19,6 +19,8 @@ KIP is a workspace for asking questions across documents, comparing evidence, an
 
 ## What KIP does
 
+On an installation with the public demo enabled, choose **Launch Free Demo** to explore all six modules in a browser-authenticated guest workspace. The fictional shuttle corpus includes two reports for cited questions and workflows and a CSV for deterministic analytics. Use public or synthetic uploads. Guest sessions expire, and a hosting reset returns you to a fresh sample workspace. [Public demo deployment](docs/deployment.md#public-demo-on-render-free)
+
 A search engine can retrieve good passages while missing most of the documents relevant to a comparison. A chat interface can make that discrepancy hard to see. KIP records which documents were available, selected, covered, represented in synthesis, and cited. For spreadsheet questions it also records the operations and data used to calculate the answer.
 
 The React client uses a FastAPI backend, SQLite, retained source files, and a Chroma or Qdrant vector index. [Configuration and deployment](#configuration-and-deployment) · [Limits and maintenance](#limits-and-maintenance)

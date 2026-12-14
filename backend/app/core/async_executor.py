@@ -26,6 +26,7 @@ import asyncio
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,7 @@ async def run_blocking(
     executor = _get_executor(max_workers=max_workers)
 
     try:
-        future = loop.run_in_executor(executor, fn, *args)
+        future = loop.run_in_executor(executor, copy_context().run, fn, *args)
     except Exception:
         admission.release()
         raise

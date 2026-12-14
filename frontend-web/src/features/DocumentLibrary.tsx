@@ -9,7 +9,8 @@ import type { CapabilitiesResponse, DocumentItem, IngestionFile, WorkspaceCreden
 const pageSize = 25;
 type DeleteTarget = Pick<DocumentItem, "document_id" | "filename">;
 
-export function DocumentLibrary({credentials, caps, preview, setPreview, queue}: {
+export function DocumentLibrary({credentials, demo, caps, preview, setPreview, queue}: {
+  demo: boolean;
   credentials: WorkspaceCredentials; caps?: CapabilitiesResponse;
   preview?: string; setPreview: (value?: string, replace?: boolean) => void; queue: UploadQueue;
 }) {
@@ -153,7 +154,7 @@ export function DocumentLibrary({credentials, caps, preview, setPreview, queue}:
       <Upload size={25} /><h2>Drop files here to index them</h2>
       <p className="muted">{accepted.map((type) => type.toUpperCase()).join(", ")}{caps ? ` · Up to ${formatBytes(caps.max_upload_bytes)} per file` : ""}</p>
       <label className="button">Choose files<input ref={uploadInput} className="sr-only" type="file" multiple disabled={busy} accept={accepted.map((type) => `.${type}`).join(",")} onChange={(event) => {void enqueue(Array.from(event.target.files ?? []), undefined, undefined, ocr); event.target.value = "";}} /></label>
-      <label className="check-label"><input type="checkbox" checked={ocr} onChange={(event) => setOcr(event.target.checked)} /> Request text recognition for scanned PDFs</label>
+      {!demo && <label className="check-label"><input type="checkbox" checked={ocr} onChange={(event) => setOcr(event.target.checked)} /> Request text recognition for scanned PDFs</label>}
     </div>
     <ErrorMessage>{error}</ErrorMessage>
     {operation === "reindex" && <p role="status" className="notice">Reindexing document…</p>}
@@ -177,8 +178,8 @@ export function DocumentLibrary({credentials, caps, preview, setPreview, queue}:
         const checked = selected.has(doc.document_id);
         return <tr key={doc.document_id} className={checked ? "is-selected" : undefined}><td><div className="document-select"><input type="checkbox" aria-label={`Select ${doc.filename}`} checked={checked} disabled={busy} onChange={(event) => selectDocuments([doc], event.target.checked)} /><DocumentName filename={doc.filename} /></div></td><td className="library-extra">{documentType(doc.filename)}</td><td>{formatBytes(doc.size_bytes)}</td><td><DocumentStatus status={doc.status} /></td><td>{doc.chunks_indexed ?? doc.chunk_count ?? 0}<span className="mobile-only">&nbsp;chunks</span></td><td className="library-extra">{date ? date.toLocaleDateString() : "—"}</td><td><div className="actions nowrap">
           <button className="icon-button" aria-label={`Preview ${doc.filename}`} title="Preview" onClick={() => {setPreviewName(doc.filename); setPreview(doc.document_id);}}><Eye size={17} /></button>
-          <label className="icon-button" title="Replace"><Upload size={17} /><input type="file" className="sr-only" aria-label={`Replace ${doc.filename}`} accept={accepted.map((type) => `.${type}`).join(",")} disabled={busy} onChange={(event) => {void enqueue(Array.from(event.target.files ?? []), doc.document_id); event.target.value = "";}} /></label>
-          <button className="icon-button" disabled={busy} aria-label={`Reindex ${doc.filename}`} title="Reindex" onClick={() => void reindex(doc)}><RefreshCw size={17} /></button>
+          {!demo && <><label className="icon-button" title="Replace"><Upload size={17} /><input type="file" className="sr-only" aria-label={`Replace ${doc.filename}`} accept={accepted.map((type) => `.${type}`).join(",")} disabled={busy} onChange={(event) => {void enqueue(Array.from(event.target.files ?? []), doc.document_id); event.target.value = "";}} /></label>
+          <button className="icon-button" disabled={busy} aria-label={`Reindex ${doc.filename}`} title="Reindex" onClick={() => void reindex(doc)}><RefreshCw size={17} /></button></>}
           <button className="icon-button danger" disabled={busy} aria-label={`Delete ${doc.filename}`} title="Delete" onClick={() => confirmDelete([doc])}><Trash2 size={17} /></button>
         </div></td></tr>;
       })}</tbody></table></div>}

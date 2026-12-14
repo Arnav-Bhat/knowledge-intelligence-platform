@@ -13,6 +13,8 @@ KIP targets **v2.0.0** on `release/kip-v2.0`. The React application is the prima
 
 ## Release verification
 
+Public demo acceptance is a release gate for the hosted portfolio experience. The local demo regression passed 555 backend tests and seven production-build Chrome scenarios using synthetic files and deterministic providers. After configuring Render, verify anonymous launch, browser restoration, sample evidence and analytics, a small upload, and quota messaging from the public origin before marking the hosted demo verified. [Render demo configuration](deployment.md#public-demo-on-render-free)
+
 Release stabilization verified 552 backend tests, Ruff, all seven historical benchmark artifacts, frontend typecheck, lint and production build, and six production Chrome scenarios after targeted retries. The isolated Windows launcher reported the configured extended profile through the frontend proxy. A separate live Gemini probe evaluated six synthetic documents, returned two starred lines and supplied two citations. Docker validation was unavailable on the test machine. [Release closure and evidence](IMPLEMENTATION_TRACKER.md#release-closure)
 
 | Checkpoint | Backend pytest | Where to find the record |

@@ -100,6 +100,27 @@ Place `pdftoppm` (Poppler), `tesseract` and the appropriate trained language dat
 
 `GET /health` measures liveness, and `GET /ready` reports application-level readiness. Workspace recovery, a synthetic upload and an evidence-producing query are separate application checks.
 
+## Public demo on Render Free
+
+Build React and serve `frontend-web/dist` from the same FastAPI origin. Keep one Uvicorn worker, the existing Gemini and Qdrant configuration, and workspace authentication enabled. In the existing Render service, add or confirm these values. The origin must match the browser URL exactly, with no trailing slash.
+
+```dotenv
+PUBLIC_DEMO_ENABLED=true
+PUBLIC_DEMO_ORIGIN=https://kip-api-no1h.onrender.com
+PUBLIC_DEMO_RENDER_EDGE=true
+DEPLOYMENT_PROFILE=cloud
+WORKSPACE_AUTH_ENFORCE=true
+ALLOW_LOCAL_PROVISIONING=false
+```
+
+`PUBLIC_DEMO_RENDER_EDGE` uses the managed edge's `CF-Connecting-IP` only on the direct `onrender.com` deployment. Keep it `false` for direct local development and deployments without that trusted edge. On Render, confirm different clients receive distinct IP limits and clients cannot set their own trusted IP header before opening access. For local Vite development use `PUBLIC_DEMO_ORIGIN=http://127.0.0.1:5173` with the local profile. The public switch defaults to `false`. [Render web services](https://render.com/docs/web-services)
+
+Defaults allow eight active demos, 30 minutes per demo, three starts per IP per hour and twelve starts per service per hour. An authenticated guest can make 120 requests a minute, with 240 per IP. Each workspace supports six documents, 256 chunks, 256 KiB per upload and 1 MiB of retained sources. Guest batch uploads accept TXT, MD and CSV. Named workspaces retain their existing formats, document controls and recovery files. The same worker processes the sample batch and visitor uploads. See [`.env.example`](../.env.example) for the optional adjustments.
+
+The demo shares a pool of 80 generation calls, 160 embedding calls, and 150,000 estimated embedding input tokens per UTC day. It runs one guest generation call at a time and caps output at 768 tokens per call. A quota error appears when the app or Gemini rejects a request. SQLite budgets survive process restarts with intact storage. On Render Free, a filesystem reset also resets the app counters. Keep the Gemini project on its Free tier so upstream quotas still apply across resets. [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+
+A valid browser session restores its workspace. After expiry or a Free filesystem reset, visitors can start a fresh sample workspace. Temporary guest files and sessions are cleared after expiry when the service is awake, with a short grace period for in-flight work. The worker removes only expired guest-marked vectors from the configured collection, including guest vectors left by a local filesystem reset. Keep the demo origin configured while draining an existing deployment if you turn the demo off. [Render Free limits](https://render.com/docs/free)
+
 ## Legacy Streamlit client
 
 For existing workflows, install development dependencies, set `KIP_API_BASE_URL` to your backend origin and run `python -m streamlit run frontend/app.py`. Set the backend URL in Streamlit's hosting configuration when deploying that client separately. Mainline v2.0 functionality is in React. [Historical v1.3 deployment guide](https://github.com/ArnavLegends/knowledge-intelligence-platform/blob/61c38f1/docs/deployment.md)

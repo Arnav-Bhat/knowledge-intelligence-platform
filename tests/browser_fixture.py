@@ -137,7 +137,12 @@ if __name__ == "__main__":
     )
     server = Server(
         Config(
-            fixture, host="127.0.0.1", port=8765, proxy_headers=False, access_log=False
+            fixture,
+            host="127.0.0.1",
+            port=8765,
+            proxy_headers=False,
+            access_log=False,
+            timeout_graceful_shutdown=3,
         )
     )
 

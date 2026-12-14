@@ -47,6 +47,9 @@ class ChromaVectorStoreProvider(VectorStoreProvider):
     def name(self) -> str:
         return "chroma"
 
+    def purge_expired_demo_vectors(self, cutoff: int) -> None:
+        self._collection.delete(where={"kip_demo_expires_at": {"$lte": cutoff}})
+
     def _ensure_dimension_compatible(self, dim: int) -> None:
         """Use a dimension-suffixed collection if existing dim differs."""
         if self._embedding_dimensions is not None:

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hmac
 import re
+from time import time
 from typing import Annotated
 
 from fastapi import Cookie, Depends, Header, HTTPException
 
 from app.core.config import Settings, get_settings
+from app.core.demo import demo_expired
 from app.core.exceptions import AppException
 from app.core.workspace_registry import (
     BROWSER_COOKIE,
@@ -84,6 +86,18 @@ def get_workspace_id(
     """FastAPI dependency validating workspace identity and bearer authorization."""
     clean_id = validate_workspace_id(x_kip_workspace_id)
     active_settings = settings or get_settings()
+    expires = registry.demo_expiry(clean_id)
+    if expires is not None:
+        if not active_settings.public_demo_enabled or expires <= time():
+            raise demo_expired()
+        if any(
+            ws["workspace_id"] == clean_id
+            for ws in registry.browser_workspaces(browser_session)
+        ):
+            return clean_id
+        raise demo_expired()
+    if clean_id.startswith("demo_") and registry.get_workspace(clean_id) is None:
+        raise demo_expired()
 
     if not active_settings.workspace_auth_enforce:
         return clean_id
