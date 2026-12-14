@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import BinaryIO
 
 from app.core.config import get_capacity_profile
+from app.core.demo import current_workspace_capacity
 from app.core.exceptions import AppException, DocumentParseError
 from app.services.documents.models import Document
 from app.services.documents.parsers.base import DocumentParser, ParseResult
@@ -113,4 +114,6 @@ class DocumentIngestionService:
 
 def get_document_ingestion_service() -> DocumentIngestionService:
     """FastAPI dependency for document ingestion."""
-    return DocumentIngestionService()
+    return DocumentIngestionService(
+        max_upload_bytes=current_workspace_capacity().max_upload_bytes
+    )

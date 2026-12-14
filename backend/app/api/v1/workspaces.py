@@ -171,13 +171,12 @@ def launch_demo(
     settings: Annotated[Settings, Depends(get_settings)],
     registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
     jobs: Annotated[IngestionJobs, Depends(get_ingestion_jobs)],
+    include_samples: bool = False,
 ) -> WorkspaceItem:
     if not settings.public_demo_enabled:
-        raise HTTPException(status_code=404, detail="Public demo is unavailable.")
+        raise HTTPException(status_code=404, detail="Public access is unavailable.")
     if request.headers.get("origin") != settings.public_demo_origin:
-        raise HTTPException(
-            status_code=403, detail="Launch the demo from the KIP website."
-        )
+        raise HTTPException(status_code=403, detail="Launch KIP from its website.")
     ip = demo_ip(request, settings)
     reserve_demo(
         registry, [("launch-requests", 60, 48, 1), (f"launch-request:{ip}", 60, 12, 1)]
@@ -188,7 +187,11 @@ def launch_demo(
     try:
         known = registry.browser_workspaces(request.cookies.get(BROWSER_COOKIE))
         if existing := next((ws for ws in known if ws["demo_expires_at"]), None):
-            return WorkspaceItem(**existing)
+            expires = registry.renew_demo(
+                existing["workspace_id"], settings.demo_ttl_minutes * 60
+            )
+            if expires is not None:
+                return WorkspaceItem(**{**existing, "demo_expires_at": expires})
         now = int(time())
         with registry.conversation_connection() as db:
             count = db.execute(
@@ -205,17 +208,18 @@ def launch_demo(
         )
         expires_at = now + settings.demo_ttl_minutes * 60
         workspace, _ = registry.create_workspace(
-            "Free Demo", demo_expires_at=expires_at
+            "My workspace", demo_expires_at=expires_at
         )
         workspace_id = workspace["workspace_id"]
         try:
-            jobs.submit(
-                workspace_id,
-                [
-                    BatchUpload(name, media, BytesIO(data.encode()))
-                    for name, media, data in _DEMO_FILES
-                ],
-            )
+            if include_samples:
+                jobs.submit(
+                    workspace_id,
+                    [
+                        BatchUpload(name, media, BytesIO(data.encode()))
+                        for name, media, data in _DEMO_FILES
+                    ],
+                )
         except Exception:
             registry.revoke_workspace(workspace_id)
             raise
@@ -279,10 +283,6 @@ def export_recovery(
     registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, str]:
-    if registry.demo_expiry(workspace_id) is not None:
-        raise HTTPException(
-            status_code=403, detail="Demo access is tied to this browser."
-        )
     if not settings.workspace_auth_enforce:
         _require_workspace_credential(request, registry, workspace_id)
     workspace = registry.get_workspace(workspace_id)

@@ -108,7 +108,7 @@ export function WorkspaceControls({workspace, canCreate, canRename}: {
         }} />
       </label>
       {workspace.active && <>
-        {!workspace.active.demo_expires_at && <button className="button" disabled={busy} onClick={() => void recovery.exportRecovery()}><Download size={16} /> Export recovery JSON</button>}
+        <button className="button" disabled={busy} onClick={() => void recovery.exportRecovery()}><Download size={16} /> Export recovery JSON</button>
         <button className="button" disabled={busy} onClick={() => void workspace.disconnect()}>Disconnect</button>
       </>}
     </div>

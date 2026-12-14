@@ -121,7 +121,9 @@ class QdrantVectorStoreProvider(VectorStoreProvider):
     def name(self) -> str:
         return "qdrant"
 
-    def purge_expired_demo_vectors(self, cutoff: int) -> None:
+    def purge_expired_demo_vectors(
+        self, cutoff: int, retained: Sequence[str] = ()
+    ) -> None:
         self._client.delete(
             collection_name=self._collection_name,
             points_selector=qmodels.FilterSelector(
@@ -130,7 +132,15 @@ class QdrantVectorStoreProvider(VectorStoreProvider):
                         qmodels.FieldCondition(
                             key="kip_demo_expires_at", range=qmodels.Range(lte=cutoff)
                         ),
+                    ],
+                    must_not=[
+                        qmodels.FieldCondition(
+                            key="workspace_id",
+                            match=qmodels.MatchAny(any=list(retained)),
+                        )
                     ]
+                    if retained
+                    else None,
                 )
             ),
             wait=True,

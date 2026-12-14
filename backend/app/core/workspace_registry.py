@@ -106,6 +106,10 @@ class WorkspaceRegistry:
                     used INTEGER NOT NULL,
                     PRIMARY KEY(scope, expires_at)
                 );
+                UPDATE workspaces SET name = 'My workspace'
+                WHERE name = 'Free Demo' AND workspace_id IN (
+                    SELECT workspace_id FROM demo_workspaces
+                );
             """)
 
     def conversation_connection(self):
@@ -290,6 +294,16 @@ class WorkspaceRegistry:
             ).fetchone()
         return row["expires_at"] if row else None
 
+    def renew_demo(self, workspace_id: str, lease_seconds: int) -> int | None:
+        now = int(time.time())
+        with self._get_connection() as db:
+            row = db.execute(
+                """UPDATE demo_workspaces SET expires_at=MAX(expires_at, ?)
+                   WHERE workspace_id=? AND expires_at > ? RETURNING expires_at""",
+                (now + lease_seconds, workspace_id, now),
+            ).fetchone()
+        return row["expires_at"] if row else None
+
     def verify_token(self, workspace_id: str, token: str | None) -> bool:
         """Verify that token matches the stored token hash for an active workspace."""
         if not workspace_id or not token:
@@ -304,6 +318,7 @@ class WorkspaceRegistry:
                 """,
                 (workspace_id.strip(),),
             )
+
             row = cursor.fetchone()
 
             if not row or not row["is_active"]:

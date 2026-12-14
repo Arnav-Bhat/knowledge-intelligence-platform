@@ -56,8 +56,10 @@ class VectorStoreService:
                 records[start : start + _VECTOR_BATCH_SIZE], workspace_id=workspace_id
             )
 
-    def purge_expired_demo_vectors(self, cutoff: int) -> None:
-        self._manager.provider.purge_expired_demo_vectors(cutoff)
+    def purge_expired_demo_vectors(
+        self, cutoff: int, retained: Sequence[str] = ()
+    ) -> None:
+        self._manager.provider.purge_expired_demo_vectors(cutoff, retained)
 
     def retrieve(
         self, ids: Sequence[str], workspace_id: str = "default"

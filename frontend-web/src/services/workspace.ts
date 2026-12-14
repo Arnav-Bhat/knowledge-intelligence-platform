@@ -57,10 +57,8 @@ export function useWorkspace() {
   useEffect(() => {
     if (!active?.demo_expires_at) return;
     const recheck = () => {if (!changing.current) void restore();};
-    const timer = window.setTimeout(recheck, Math.max(0, active.demo_expires_at * 1000 - Date.now()) + 250);
     window.addEventListener("kip-demo-expired", recheck);
     return () => {
-      window.clearTimeout(timer);
       window.removeEventListener("kip-demo-expired", recheck);
     };
   }, [active?.demo_expires_at, restore]);
@@ -122,7 +120,7 @@ export function useWorkspace() {
 
   return {
     active, available, busy, error, demoReset, restore, disconnect, rename,
-    launchDemo: () => activate(kipApi.launchDemo),
+    launchDemo: (includeSamples: boolean) => activate(() => kipApi.launchDemo(includeSamples)),
     create: (name: string) => activate(() => kipApi.createLocalWorkspace(name)),
     connect: (credentials: WorkspaceCredentials) => activate(() => kipApi.connect(credentials)),
     select: (item: WorkspaceInfo) => activate(async () => item),

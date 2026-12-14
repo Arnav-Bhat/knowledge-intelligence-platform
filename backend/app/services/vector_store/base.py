@@ -51,7 +51,9 @@ class VectorStoreProvider(ABC):
         """List logical IDs for the document's vectors in the workspace."""
         raise NotImplementedError
 
-    def purge_expired_demo_vectors(self, cutoff: int) -> None:
+    def purge_expired_demo_vectors(
+        self, cutoff: int, retained: Sequence[str] = ()
+    ) -> None:
         raise NotImplementedError
 
     @abstractmethod

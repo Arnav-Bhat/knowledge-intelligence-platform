@@ -1,4 +1,4 @@
-"""Admission, request scope and provider budgets for disposable demos."""
+"""Admission, request scope and provider budgets for public workspaces."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,11 +10,10 @@ from time import time
 
 from fastapi import Request
 
-from app.core.config import CapacityProfile, Settings
+from app.core.config import CapacityProfile, Settings, get_capacity_profile
 from app.core.exceptions import AppException
 from app.core.workspace_registry import WorkspaceRegistry, hash_token
 
-DEMO_FORMATS = ("txt", "md", "csv")
 DEMO_CLEANUP_GRACE = 180
 
 
@@ -57,7 +56,7 @@ def demo_ip(request: Request, settings: Settings) -> str:
 
 def demo_expired() -> AppException:
     return AppException(
-        "This demo expired or was reset. Launch a fresh demo to continue.",
+        "This workspace was cleared. Launch KIP to start a new workspace.",
         code="demo_expired",
         status_code=401,
     )
@@ -65,7 +64,7 @@ def demo_expired() -> AppException:
 
 def demo_limit(
     seconds: int,
-    message: str = "The public demo limit has been reached. Try again later.",
+    message: str = "KIP is at capacity. Try again later.",
 ) -> AppException:
     return AppException(
         message,
@@ -101,23 +100,29 @@ def reserve_demo(
 def guest_capacity(capacity: CapacityProfile, settings: Settings) -> CapacityProfile:
     return replace(
         capacity,
-        name="demo",
-        max_upload_bytes=min(capacity.max_upload_bytes, settings.demo_max_upload_bytes),
+        max_upload_bytes=min(
+            capacity.max_upload_bytes,
+            settings.demo_max_upload_bytes or capacity.max_upload_bytes,
+        ),
         max_workspace_bytes=min(
-            capacity.max_workspace_bytes, settings.demo_max_workspace_bytes
+            capacity.max_workspace_bytes,
+            settings.demo_max_workspace_bytes or capacity.max_workspace_bytes,
         ),
-        max_documents=min(capacity.max_documents, settings.demo_max_documents),
-        max_chunks=min(capacity.max_chunks, settings.demo_max_chunks),
-        max_batch_files=min(capacity.max_batch_files, 3),
-        max_pending_jobs=min(capacity.max_pending_jobs, settings.demo_max_documents),
-        max_temporary_bytes=min(
-            capacity.max_temporary_bytes, settings.demo_max_upload_bytes * 3
+        max_documents=min(
+            capacity.max_documents,
+            settings.demo_max_documents or capacity.max_documents,
         ),
-        max_extracted_bytes=min(
-            capacity.max_extracted_bytes, settings.demo_max_upload_bytes * 4
+        max_chunks=min(
+            capacity.max_chunks, settings.demo_max_chunks or capacity.max_chunks
         ),
-        max_checkpoint_bytes=min(capacity.max_checkpoint_bytes, 4 * 1024 * 1024),
     )
+
+
+def current_workspace_capacity(settings: Settings | None = None) -> CapacityProfile:
+    demo = active_demo.get()
+    if demo is None:
+        return get_capacity_profile(settings)
+    return guest_capacity(get_capacity_profile(demo.settings), demo.settings)
 
 
 @lru_cache(maxsize=2)
@@ -139,7 +144,7 @@ def demo_provider_call(kind: str, *, embedding_tokens: int = 0):
         _generation_slots(settings.demo_generation_concurrency) if generation else None
     )
     if slot is not None and not slot.acquire(blocking=False):
-        raise demo_limit(5, "The demo is answering another request. Try again shortly.")
+        raise demo_limit(5, "KIP is answering another request. Try again shortly.")
     try:
         limits = [
             (
@@ -151,9 +156,7 @@ def demo_provider_call(kind: str, *, embedding_tokens: int = 0):
                 1,
             )
         ]
-        if generation:
-            limits.append((f"generation:{demo.workspace_id}", 86400, 24, 1))
-        else:
+        if not generation:
             limits.append(
                 (
                     "provider:embedding-tokens",
@@ -166,7 +169,7 @@ def demo_provider_call(kind: str, *, embedding_tokens: int = 0):
             demo.registry,
             limits,
             quota_message=(
-                "The demo's AI quota is exhausted. "
+                "KIP's shared AI quota is exhausted. "
                 "Try again after the daily reset (00:00 UTC)."
             ),
         )

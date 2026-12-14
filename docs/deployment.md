@@ -100,7 +100,7 @@ Place `pdftoppm` (Poppler), `tesseract` and the appropriate trained language dat
 
 `GET /health` measures liveness, and `GET /ready` reports application-level readiness. Workspace recovery, a synthetic upload and an evidence-producing query are separate application checks.
 
-## Public demo on Render Free
+## Public access on Render Free
 
 Build React and serve `frontend-web/dist` from the same FastAPI origin. Keep one Uvicorn worker, the existing Gemini and Qdrant configuration, and workspace authentication enabled. In the existing Render service, add or confirm these values. The origin must match the browser URL exactly, with no trailing slash.
 
@@ -115,11 +115,11 @@ ALLOW_LOCAL_PROVISIONING=false
 
 `PUBLIC_DEMO_RENDER_EDGE` uses the managed edge's `CF-Connecting-IP` only on the direct `onrender.com` deployment. Keep it `false` for direct local development and deployments without that trusted edge. On Render, confirm different clients receive distinct IP limits and clients cannot set their own trusted IP header before opening access. For local Vite development use `PUBLIC_DEMO_ORIGIN=http://127.0.0.1:5173` with the local profile. The public switch defaults to `false`. [Render web services](https://render.com/docs/web-services)
 
-Defaults allow eight active demos, 30 minutes per demo, three starts per IP per hour and twelve starts per service per hour. An authenticated guest can make 120 requests a minute, with 240 per IP. Each workspace supports six documents, 256 chunks, 256 KiB per upload and 1 MiB of retained sources. Guest batch uploads accept TXT, MD and CSV. Named workspaces retain their existing formats, document controls and recovery files. The same worker processes the sample batch and visitor uploads. See [`.env.example`](../.env.example) for the optional adjustments.
+Public workspaces use the configured hosting profile, with the same modules, file formats, agent modes, document controls and recovery files as other workspaces. The cloud defaults allow 10 MiB per upload, 50 MiB of retained sources, 50 documents and 5,000 chunks per workspace. Optional `DEMO_MAX_*` values already set in Render still lower the corresponding storage limits. Defaults allow eight active public workspaces, three launches per IP per hour, twelve launches per hour across the service, 120 requests per workspace per minute and 240 per IP. [Environment settings](../.env.example)
 
-The demo shares a pool of 80 generation calls, 160 embedding calls, and 150,000 estimated embedding input tokens per UTC day. It runs one guest generation call at a time and caps output at 768 tokens per call. A quota error appears when the app or Gemini rejects a request. SQLite budgets survive process restarts with intact storage. On Render Free, a filesystem reset also resets the app counters. Keep the Gemini project on its Free tier so upstream quotas still apply across resets. [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+Public workspaces share a pool of 80 generation calls, 160 embedding calls, and 150,000 estimated embedding input tokens per UTC day. KIP runs one public generation call at a time by default. A quota error explains when to retry. SQLite counters survive process restarts with intact storage. A Render Free filesystem reset also resets the app counters. Use a Free-tier Gemini project so upstream quotas still apply across resets. [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
 
-A valid browser session restores its workspace. After expiry or a Free filesystem reset, visitors can start a fresh sample workspace. Temporary guest files and sessions are cleared after expiry when the service is awake, with a short grace period for in-flight work. The worker removes only expired guest-marked vectors from the configured collection, including guest vectors left by a local filesystem reset. Keep the demo origin configured while draining an existing deployment if you turn the demo off. [Render Free limits](https://render.com/docs/free)
+A valid browser session restores its workspace. Workspace activity renews storage retention. KIP reclaims inactive public workspaces after 30 minutes by default (`DEMO_TTL_MINUTES`), with a grace period for in-flight work. A Render Free filesystem reset clears workspace state. Visitors can launch a new workspace and optionally add the removable sample files. The worker preserves vectors belonging to current workspaces and removes expired public vectors, including those left after a local reset. [Render Free limits](https://render.com/docs/free)
 
 ## Legacy Streamlit client
 

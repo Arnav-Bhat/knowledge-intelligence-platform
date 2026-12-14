@@ -108,8 +108,9 @@ async function readConversationStream(response: Response, onPhase?: (phase: stri
 }
 
 export const kipApi = {
-  async launchDemo(): Promise<WorkspaceInfo> {
-    return handleJson(await fetch("/api/v1/workspaces/demo", {method: "POST", cache: "no-store"}));
+  async launchDemo(includeSamples: boolean): Promise<WorkspaceInfo> {
+    const query = includeSamples ? "?include_samples=true" : "";
+    return handleJson(await fetch(`/api/v1/workspaces/demo${query}`, {method: "POST", cache: "no-store"}));
   },
 
   async workspaces(signal?: AbortSignal): Promise<WorkspaceInfo[]> {

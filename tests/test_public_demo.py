@@ -20,6 +20,7 @@ from app.services.rag.models import RAGRequest
 from app.services.rag.service import RAGService
 from app.services.retrieval.models import RetrievedChunk
 from app.services.vector_store.models import StoredVector
+from app.services.vector_store.providers.chroma import ChromaVectorStoreProvider
 from app.services.vector_store.providers.qdrant import QdrantVectorStoreProvider
 
 ORIGIN = "https://demo.example.test"
@@ -74,7 +75,7 @@ def test_guest_launch_isolation_rate_limits_and_expiry(demo):
     assert other.get(CAPACITY, headers=headers).status_code == 401
     assert other.post(LAUNCH, headers=origin).status_code == 429
     limit = visitor.get(CAPACITY, headers=headers)
-    assert limit.json()["limits"]["upload_bytes"] == 262144
+    assert limit.json()["limits"]["upload_bytes"] == 10 * 1024 * 1024
     assert visitor.get(CAPACITY, headers=headers).status_code == 429
 
     now = int(time())
@@ -93,6 +94,38 @@ def test_guest_launch_isolation_rate_limits_and_expiry(demo):
     jobs._cleanup_demos()
     assert registry.get_workspace(workspace) is None
     assert registry.get_workspace(regular["workspace_id"]) is not None
+
+
+def test_public_workspace_samples_and_recovery_are_optional(demo):
+    settings, registry, jobs = demo
+    settings.demo_requests_per_session_minute = 10
+    origin = {"Origin": ORIGIN}
+    visitor = TestClient(application.app, base_url=ORIGIN, client=("192.0.2.8", 1000))
+    other = TestClient(application.app, base_url=ORIGIN, client=("192.0.2.9", 1001))
+    workspace = visitor.post(LAUNCH, headers=origin).json()["workspace_id"]
+    headers = {"X-KIP-Workspace-ID": workspace}
+    assert jobs.list_batches(workspace, 10, 0) == []
+    old_deadline = int(time()) + 60
+    with registry.conversation_connection() as db:
+        db.execute(
+            "UPDATE demo_workspaces SET expires_at=? WHERE workspace_id=?",
+            (old_deadline, workspace),
+        )
+    response = visitor.post("/api/v1/workspaces/recovery", headers=headers)
+    assert response.status_code == 200
+    assert registry.demo_expiry(workspace) > old_deadline
+    bearer = {**headers, "Authorization": f"Bearer {response.json()['token']}"}
+    assert other.post("/api/v1/workspaces/session", headers=bearer).status_code == 200
+    assert other.get(CAPACITY, headers=headers).status_code == 200
+    launched = other.post(LAUNCH + "?include_samples=true", headers=origin)
+    assert launched.json()["workspace_id"] == workspace
+    assert jobs.list_batches(workspace, 10, 0) == []
+    other.cookies.clear()
+    new_id = other.post(LAUNCH + "?include_samples=true", headers=origin).json()[
+        "workspace_id"
+    ]
+    (batch,) = jobs.list_batches(new_id, 10, 0)
+    assert batch["total_files"] == 3
 
 
 def test_shared_guest_budget_reports_daily_quota(demo):
@@ -126,13 +159,18 @@ def test_shared_guest_budget_reports_daily_quota(demo):
             active_demo.reset(token)
 
 
-def test_expired_qdrant_cleanup_keeps_regular_and_active_points():
-    qdrant = QdrantVectorStoreProvider(url=":memory:", embedding_dimensions=2)
-    for workspace, expiry in (("regular", None), ("expired", 5), ("active", 50)):
+@pytest.mark.parametrize("backend", ["chroma", "qdrant"])
+def test_expired_vector_cleanup_keeps_regular_and_active_points(backend):
+    provider = (
+        ChromaVectorStoreProvider("public_workspace_cleanup", embedding_dimensions=2)
+        if backend == "chroma"
+        else QdrantVectorStoreProvider(url=":memory:", embedding_dimensions=2)
+    )
+    for workspace, expiry in (("regular", None), ("expired", 5), ("active", 5)):
         metadata = {"kip_demo_expires_at": expiry} if expiry else {}
-        qdrant.upsert(
+        provider.upsert(
             [StoredVector(id="chunk", vector=[1.0, 0.0], metadata=metadata)], workspace
         )
-    qdrant.purge_expired_demo_vectors(10)
-    assert qdrant.count("expired") == 0
-    assert qdrant.count("active") == qdrant.count("regular") == 1
+    provider.purge_expired_demo_vectors(10, ["active"])
+    assert provider.count("expired") == 0
+    assert provider.count("active") == provider.count("regular") == 1

@@ -57,6 +57,20 @@ def extract_bearer_token(auth_header: str | None) -> str | None:
     return None
 
 
+def workspace_session_authorized(
+    registry: WorkspaceRegistry,
+    workspace_id: str,
+    token: str | None,
+    browser_session: str | None,
+) -> bool:
+    if token and token.strip():
+        return registry.verify_token(workspace_id, token)
+    return any(
+        workspace["workspace_id"] == workspace_id
+        for workspace in registry.browser_workspaces(browser_session)
+    )
+
+
 def get_workspace_id(
     settings: Annotated[Settings, Depends(get_settings)],
     registry: Annotated[WorkspaceRegistry, Depends(get_workspace_registry)],
@@ -86,14 +100,12 @@ def get_workspace_id(
     """FastAPI dependency validating workspace identity and bearer authorization."""
     clean_id = validate_workspace_id(x_kip_workspace_id)
     active_settings = settings or get_settings()
+    token = x_kip_workspace_token or extract_bearer_token(authorization)
     expires = registry.demo_expiry(clean_id)
     if expires is not None:
         if not active_settings.public_demo_enabled or expires <= time():
             raise demo_expired()
-        if any(
-            ws["workspace_id"] == clean_id
-            for ws in registry.browser_workspaces(browser_session)
-        ):
+        if workspace_session_authorized(registry, clean_id, token, browser_session):
             return clean_id
         raise demo_expired()
     if clean_id.startswith("demo_") and registry.get_workspace(clean_id) is None:
@@ -101,11 +113,6 @@ def get_workspace_id(
 
     if not active_settings.workspace_auth_enforce:
         return clean_id
-
-    # Resolve token from either X-KIP-Workspace-Token or Authorization: Bearer
-    token = x_kip_workspace_token
-    if not token and authorization:
-        token = extract_bearer_token(authorization)
 
     if not token or not token.strip():
         if browser_session and any(

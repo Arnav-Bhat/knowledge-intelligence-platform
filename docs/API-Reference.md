@@ -10,7 +10,7 @@ Workspace data requests require `X-KIP-Workspace-ID` and an authorized credentia
 | --- | --- |
 | `POST /workspaces` | Admin. JSON `{"name":"Sample Library"}`, optional `workspace_id`. Returns metadata and the provisioned token. |
 | `POST /workspaces/local` | Same provision payload. Enabled by configuration for eligible loopback deployments and requests. Grants browser access when provisioned. |
-| `POST /workspaces/demo` | Public only with the demo enabled and a matching `Origin`. Uses an existing valid guest session or creates an isolated sample workspace. Returns workspace metadata and `demo_expires_at` as Unix seconds. Access uses the HTTP-only browser cookie. The response contains no workspace token. |
+| `POST /workspaces/demo` | Starts an isolated public workspace or restores the browser's existing public workspace. Requires public access enabled and a matching `Origin`. Pass `?include_samples=true` to add samples to a new workspace. Access uses the HTTP-only browser cookie. The response contains no access token. |
 | `GET /workspaces` | Admin list of registered workspaces. |
 | `POST /workspaces/{workspace_id}/revoke` | Admin revokes access. Workspace data is retained. |
 | `GET /workspaces/session` | Returns the current browser's accessible workspaces. |
@@ -21,7 +21,7 @@ Workspace data requests require `X-KIP-Workspace-ID` and an authorized credentia
 | `GET /workspaces/history/{kind}` | Lists legacy or report history with `kind` of `chat` or `agent`. |
 | `PUT /workspaces/history/{kind}/{entry_id}` | Stores the JSON history entry. Returns 204. |
 
-Guest sessions use the same workspace ID header and browser access checks. A stale guest request returns `401 demo_expired`. Launch a new demo to reload the sample corpus. Guests have no recovery-token export and use the batch endpoint for TXT, MD and CSV uploads. Demo admission or AI budgets can return `429 demo_limit_reached` with `Retry-After`. [Demo configuration and limits](deployment.md#public-demo-on-render-free)
+Public workspaces use the existing workspace ID header, authentication and recovery routes. `demo_expires_at` reports the idle storage retention deadline in Unix seconds. Authenticated activity can extend it. A cleared workspace returns `401 demo_expired`. Resource budgets can return `429 demo_limit_reached` with `Retry-After`. [Public access configuration](deployment.md#public-access-on-render-free)
 
 ## Conversations
 

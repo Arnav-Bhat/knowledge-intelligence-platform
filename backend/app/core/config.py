@@ -90,10 +90,10 @@ class Settings(BaseSettings):
     demo_launches_per_hour: int = Field(default=12, ge=1, le=60)
     demo_requests_per_session_minute: int = Field(default=120, ge=1, le=300)
     demo_requests_per_ip_minute: int = Field(default=240, ge=1, le=600)
-    demo_max_upload_bytes: int = Field(default=262144, ge=4096, le=1048576)
-    demo_max_workspace_bytes: int = Field(default=1048576, ge=16384, le=4194304)
-    demo_max_documents: int = Field(default=6, ge=3, le=12)
-    demo_max_chunks: int = Field(default=256, ge=16, le=1024)
+    demo_max_upload_bytes: int | None = Field(default=None, ge=1)
+    demo_max_workspace_bytes: int | None = Field(default=None, ge=1)
+    demo_max_documents: int | None = Field(default=None, ge=1)
+    demo_max_chunks: int | None = Field(default=None, ge=1)
     demo_generation_calls_per_day: int = Field(default=80, ge=1, le=1000)
     demo_embedding_calls_per_day: int = Field(default=160, ge=1, le=1500)
     demo_embedding_tokens_per_day: int = Field(default=150000, ge=1024, le=1000000)
@@ -139,7 +139,7 @@ class Settings(BaseSettings):
             )
         ):
             raise ValueError(
-                "The public demo requires workspace auth and a valid origin."
+                "Public access requires workspace authentication and a valid origin."
             )
         if self.public_demo_render_edge and not origin.hostname.endswith(
             ".onrender.com"

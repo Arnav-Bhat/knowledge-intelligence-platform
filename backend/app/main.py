@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_capacity_profile, settings
-from app.core.demo import DemoSession, active_demo, demo_ip, reserve_demo
+from app.core.demo import DemoSession, active_demo, demo_expired, demo_ip, reserve_demo
 from app.core.exceptions import (
     AppException,
     app_exception_handler,
@@ -20,6 +20,7 @@ from app.core.exceptions import (
     register_exception_handlers,
 )
 from app.core.logging import setup_logging
+from app.core.workspace import extract_bearer_token, workspace_session_authorized
 from app.core.workspace_registry import BROWSER_COOKIE, get_workspace_registry
 from app.middleware.request_logging import RequestLoggingMiddleware
 from app.services.documents.jobs import get_ingestion_jobs
@@ -64,9 +65,12 @@ def _admit_demo_request(request: Request, workspace: str) -> DemoSession | None:
     if (
         expires is None
         or expires <= time()
-        or not any(
-            info["workspace_id"] == workspace
-            for info in registry.browser_workspaces(request.cookies.get(BROWSER_COOKIE))
+        or not workspace_session_authorized(
+            registry,
+            workspace,
+            request.headers.get("x-kip-workspace-token")
+            or extract_bearer_token(request.headers.get("authorization")),
+            request.cookies.get(BROWSER_COOKIE),
         )
     ):
         return None
@@ -82,31 +86,13 @@ def _admit_demo_request(request: Request, workspace: str) -> DemoSession | None:
             ),
         ],
     )
-    path = request.url.path.rstrip("/")
-    if request.method == "POST" and (
-        path == "/api/v1/documents"
-        or path.endswith(("/replace", "/reindex", "/rebuild-derived"))
-    ):
-        raise AppException(
-            "Use Document Library batch uploads in the demo.",
-            code="demo_batch_only",
-            status_code=403,
-        )
-    max_body = (
-        settings.demo_max_upload_bytes * 3 + 65536
-        if path == "/api/v1/ingestion/batches"
-        else 32768
-    )
-    try:
-        size = int(request.headers.get("content-length", "0"))
-    except ValueError:
-        size = -1
-    if request.headers.get("transfer-encoding") or not 0 <= size <= max_body:
-        raise AppException(
-            "This request exceeds the demo size limit.",
-            code="demo_body_limit",
-            status_code=413,
-        )
+    if request.method != "GET" or request.url.path.rstrip("/") not in {
+        "/api/v1/ingestion/batches",
+        "/api/v1/storage/capacity",
+    }:
+        expires = registry.renew_demo(workspace, settings.demo_ttl_minutes * 60)
+        if expires is None:
+            raise demo_expired()
     return DemoSession(workspace, expires, registry, settings)
 
 

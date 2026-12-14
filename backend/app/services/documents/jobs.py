@@ -23,9 +23,9 @@ from app.core.config import (
 )
 from app.core.demo import (
     DEMO_CLEANUP_GRACE,
-    DEMO_FORMATS,
     DemoSession,
     active_demo,
+    demo_expired,
     guest_capacity,
 )
 from app.core.exceptions import (
@@ -148,6 +148,13 @@ class IngestionJobs:
                 "SELECT workspace_id FROM demo_workspaces WHERE expires_at <= ?",
                 (cutoff,),
             ).fetchall()
+            retained = [
+                row["workspace_id"]
+                for row in db.execute(
+                    "SELECT workspace_id FROM demo_workspaces WHERE expires_at > ?",
+                    (cutoff,),
+                )
+            ]
         for row in expired:
             workspace = row["workspace_id"]
             self._storage.purge_demo_workspace(workspace)
@@ -183,7 +190,7 @@ class IngestionJobs:
                             f"DELETE FROM {table} WHERE workspace_id=?", (workspace,)
                         )  # noqa: S608 - fixed table names
         # The remote vector index can outlive a Render Free filesystem reset.
-        self._indexer().purge_expired_demo_vectors(cutoff)
+        self._indexer().purge_expired_demo_vectors(cutoff, retained)
 
     def _demo_session(self, workspace: str) -> DemoSession | None:
         if not workspace.startswith("demo_"):
@@ -212,23 +219,10 @@ class IngestionJobs:
     ) -> dict:
         demo = self._demo_session(workspace)
         capacity = self._workspace_capacity(demo)
-        if demo:
-            if (
-                demo.expires_at <= self._clock()
-                or not self._settings.public_demo_enabled
-            ):
-                raise AppException(
-                    "Launch a fresh demo to upload files.",
-                    code="demo_expired",
-                    status_code=401,
-                )
-            if ocr or any(
-                (upload.filename or "").lower().rsplit(".", 1)[-1] not in DEMO_FORMATS
-                for upload in uploads
-            ):
-                raise DocumentValidationError(
-                    "Demo uploads support TXT, MD and CSV files."
-                )
+        if demo and (
+            demo.expires_at <= self._clock() or not self._settings.public_demo_enabled
+        ):
+            raise demo_expired()
         if not re.fullmatch(
             r"[a-z]{3}(?:_[a-zA-Z]{2,4})?(?:\+[a-z]{3}(?:_[a-zA-Z]{2,4})?){0,3}",
             ocr_language,

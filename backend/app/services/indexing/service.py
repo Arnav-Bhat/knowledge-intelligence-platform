@@ -13,8 +13,9 @@ from uuid import uuid4
 
 from fastapi import Depends
 
-from app.core.config import Settings, get_capacity_profile
+from app.core.config import Settings
 from app.core.config import settings as default_settings
+from app.core.demo import current_workspace_capacity
 from app.core.exceptions import AppException, NotFoundError
 from app.core.workspace import get_workspace_id
 from app.services.analytics.cache import dataset_cache
@@ -77,8 +78,8 @@ class DocumentIndexingService:
         self._storage = storage or get_document_storage()
         self._vector_store_service.metadata_store = self._metadata_store
 
-    def purge_expired_demo_vectors(self, cutoff: int) -> None:
-        self._vector_store_service.purge_expired_demo_vectors(cutoff)
+    def purge_expired_demo_vectors(self, cutoff: int, retained: list[str]) -> None:
+        self._vector_store_service.purge_expired_demo_vectors(cutoff, retained)
 
     def document_exists(self, document_id: str, workspace_id: str = "default") -> bool:
         """Return True if vectors for document exist in workspace or metadata store."""
@@ -436,7 +437,7 @@ class DocumentIndexingService:
                 status_code=400,
             ) from exc
         ingestion_service = DocumentIngestionService(
-            max_upload_bytes=get_capacity_profile(self._settings).max_upload_bytes
+            max_upload_bytes=current_workspace_capacity(self._settings).max_upload_bytes
         )
         document = ingestion_service.ingest(filename, raw_bytes, existing["media_type"])
         return self._publish(
@@ -461,7 +462,7 @@ class DocumentIndexingService:
         on_publish: Callable[[], None] | None = None,
         publish_lease: tuple[str, str] | None = None,
     ) -> IndexingResult:
-        cap = get_capacity_profile(self._settings)
+        cap = current_workspace_capacity(self._settings)
         if existing and existing["status"] == "deleting":
             raise AppException(
                 "The document is still being removed. Retry after removal completes.",
